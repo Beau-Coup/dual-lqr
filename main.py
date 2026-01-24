@@ -6,6 +6,10 @@ import jax.numpy as jnp
 import jax.random as jr
 import matplotlib.pyplot as plt
 
+NX = 1000
+NM = 2
+NS = 100
+
 
 def step(
     key: jax.Array, state: jax.Array, action: jax.Array, true_a: jax.Array
@@ -41,7 +45,7 @@ def step(
 
 
 def to_nearest_index(x):
-    ind = (x + jnp.array([10, 4, 0])) * jnp.array([50, 100 / 8, 50])
+    ind = (x + jnp.array([10, 4, 0])) * jnp.array([NX / 20, NM / 8, NS])
     ind = jnp.round(ind, decimals=0)
     return ind.astype(int)
 
@@ -110,29 +114,25 @@ if __name__ == "__main__":
     # value iteration should work in 1d
 
     # full state vector is x, mean, variance > 0
-    nx = 100
-    nm = 100
-    ns = 100
-    x_states = jnp.linspace(-10, 10, nx)
-    m_states = jnp.linspace(-4, 4, nm)
-    s_states = jnp.linspace(0, 1, ns)
+    x_states = jnp.linspace(-10, 10, NX)
+    m_states = jnp.linspace(-4, 4, NM)
+    s_states = jnp.linspace(0, 1, NS)
 
     states = jnp.stack(
         jnp.meshgrid(x_states, m_states, s_states, indexing="ij"), axis=-1
     )
     print(states.shape)
 
-    na = 20
+    na = 40
     actions = jnp.linspace(-4, 4, na)
 
-    n_states = nx * nm * ns
+    n_states = NX * NM * NS
     n_iter = 100
     q_table = value_iteration(jr.key(0), states, actions, step, a, n_iter, n_states)
 
     # Then contour plot the value function and the q function at a particular state
     idx = to_nearest_index(jnp.array([0.5]))
 
-    # Plot the value function at a variance of 1
-    print(q_table.shape)
-    plt.contourf(q_table[:, :, idx[2]].min(axis=-1))
+    # Plot the value function at a variance of 0.5
+    plt.contourf(q_table[:, 0].min(axis=-1))
     plt.show()

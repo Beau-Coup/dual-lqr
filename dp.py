@@ -8,7 +8,7 @@ It does three things:
 
 """
 
-from typing import Callable, Tuple
+from typing import Callable, List, Tuple
 
 import jax
 import jax.numpy as jnp
@@ -102,19 +102,15 @@ class System:
 
         return State(position=next_pos, mean=next_mean, variance=next_var)
 
-    def sample_state_actions(self, key: jax.Array, n_points):
-        key, subkey = jr.split(key)
+    def sample_states(self, key: jax.Array, n_points):
         states = jr.uniform(
-            subkey,
+            key,
             (3, n_points),
             minval=self.state_bounds[0],
             maxval=self.state_bounds[1],
         )
-        actions = jr.uniform(
-            key, (n_points), minval=self.action_bounds[0], maxval=self.action_bounds[1]
-        )
 
-        return states, actions
+        return State(states[0], states[1], states[2])
 
 
 @struct.dataclass
@@ -158,7 +154,7 @@ def evaluate(state: TrainState, x, y):
         loss = optax.l2_loss(output, label)
         return current_loss + loss, None
 
-    eval_loss, _ = jax.lax.scan(_eval_batch, None, (x, y))
+    eval_loss, _ = jax.lax.scan(_eval_batch, jnp.array(0.0), (x, y))
 
     return eval_loss
 
@@ -269,7 +265,7 @@ def train_value_function(
         _run_epoch, (key, tstate), length=num_epochs
     )
 
-    return value, key
+    return value_function, test_losses
 
 
 def dp(
@@ -279,7 +275,7 @@ def dp(
     n_points: int,
     num_epochs: int,
     n_expectation_samples: int,
-) -> Tuple[ValueFunction, jax.Array]:
+) -> Tuple[List[ValueFunction], jax.Array]:
     # Recursively compute value functions
 
     value_fns = [lambda s: system.terminal_cost(s, None)]
@@ -291,25 +287,24 @@ def dp(
         # Can compute / fit Q(s, a) and then compute V(s)
         # Generate n_points of Q(s, a) and then fit the neural network.
         key, subkey = jr.split(key)
-        sample_locations, sample_actions = system.sample_state_actions(subkey, n_points)
+        sample_locations = system.sample_states(subkey, n_points)
         key, subkey = jr.split(key)
-        next_value_fn = ValueFunction(rngs=nnx.Rngs(subkey))
+        next_value_fn = ValueFunction()
 
         value_function, key = train_value_function(
             key=key,
             system=system,
             value_function=next_value_fn,
-            target_value_function=value_fns[i],
+            next_value_fn=value_fns[i],
             states=sample_locations,
-            actions=sample_actions,
             num_epochs=num_epochs,
             n_expectation_samples=n_expectation_samples,
         )
 
         # Q(s, a) = stage_cost + expect[value_fn(step(s, a))]
-        value_fns.append(value_function)
+        value_fns.append(value_function)  # pyright: ignore
 
-    return value_function, key
+    return value_fns, metrics  # pyright: ignore
 
 
 if __name__ == "__main__":

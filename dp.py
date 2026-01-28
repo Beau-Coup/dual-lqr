@@ -145,12 +145,18 @@ def train_step(state: TrainState, x, y):
     return state, loss
 
 
+@jax.jit
+def pred(state, batch):
+    out = state.apply_fn({"params": state.params}, batch, train=False)
+    return out
+
+
 def evaluate(state: TrainState, x, y):
     """Evaluate the model"""
 
     def _eval_batch(current_loss, b):
         input, label = b
-        output = state.apply_fn({"params": state.params}, input)
+        output = state.apply_fn({"params": state.params}, input, train=False)
         loss = optax.l2_loss(output, label)
         return current_loss + loss, None
 
@@ -178,17 +184,16 @@ class ValueFunction(nn.Module):
 def train_value_function(
     key: jax.Array,
     system: System,
-    value_function: ValueFunction,
     next_value_fn: Callable[[State], jax.Array],
     states: State,
     num_epochs: int,
     n_expectation_samples: int,
-) -> Tuple[ValueFunction, jax.Array]:
+) -> Tuple[Callable[[State], jax.Array], jax.Array]:
     """Create and train a value function based on the next vf."""
     optimizer = optax.adam(1e-2)
 
     key, subkey = jr.split(key)
-    tstate = create_train_state(value_function, subkey, 0.01, 0.9)
+    tstate = create_train_state(ValueFunction(), subkey, 0.01, 0.9)
 
     batch_size = 32
 
@@ -206,7 +211,7 @@ def train_value_function(
         def _cost(action, key):
             # Draw samples of the next state
             samples = system.step(key, state, action, n_samples=n_expectation_samples)
-            ev = next_value_fn(samples).mean(axis=0)
+            ev = pred(next_value_fn, samples).mean(axis=0)
             return system.stage_cost(state, action) + ev
 
         # Just generate many actions and test them all
@@ -232,7 +237,7 @@ def train_value_function(
     test_labels = compute_ground_truth(label_keys, test_states)
 
     test_batched, test_labels = jax.tree.map(
-        lambda x: x.reshape((batch_size, -1)), (test_states, test_labels)
+        lambda x: x.reshape((-1, batch_size)), (test_states, test_labels)
     )
 
     def _run_epoch(c, _):
@@ -244,7 +249,7 @@ def train_value_function(
 
         # batch
         states, labels = jax.tree.map(
-            lambda x: jnp.reshape(x, (batch_size, -1)), (states, labels)
+            lambda x: jnp.reshape(x, (-1, batch_size)), (states, labels)
         )
 
         # Do sgd on each batch
@@ -265,7 +270,10 @@ def train_value_function(
         _run_epoch, (key, tstate), length=num_epochs
     )
 
-    return value_function, test_losses
+    def _vf(input: State):
+        return pred(final_params, input)
+
+    return _vf, test_losses
 
 
 def dp(
@@ -275,7 +283,7 @@ def dp(
     n_points: int,
     num_epochs: int,
     n_expectation_samples: int,
-) -> Tuple[List[ValueFunction], jax.Array]:
+) -> Tuple[List[Callable], jax.Array]:
     # Recursively compute value functions
 
     value_fns = [lambda s: system.terminal_cost(s, None)]
@@ -289,12 +297,10 @@ def dp(
         key, subkey = jr.split(key)
         sample_locations = system.sample_states(subkey, n_points)
         key, subkey = jr.split(key)
-        next_value_fn = ValueFunction()
 
         value_function, key = train_value_function(
             key=key,
             system=system,
-            value_function=next_value_fn,
             next_value_fn=value_fns[i],
             states=sample_locations,
             num_epochs=num_epochs,
@@ -320,7 +326,7 @@ if __name__ == "__main__":
     Q = jnp.array([[1.0]])
     R = jnp.array([[1.0]])
     state_bounds = (-10, 10)
-    action_bounds = (-1, 1)
+    action_bounds = (-3, 3)
 
     # Create system instance
     system = System(key, A, B, S, Q, R, state_bounds, action_bounds)
@@ -331,7 +337,7 @@ if __name__ == "__main__":
     time_horizon = 1
     n_expectation_samples = 32
 
-    value_function, key = dp(
+    value_functions, key = dp(
         key=key,
         system=system,
         time_horizon=time_horizon,
@@ -339,3 +345,7 @@ if __name__ == "__main__":
         num_epochs=num_epochs,
         n_expectation_samples=n_expectation_samples,
     )
+
+    for vf in value_functions:
+        # Do some plotting
+        pass

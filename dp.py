@@ -298,7 +298,7 @@ def dp(
         sample_locations = system.sample_states(subkey, n_points)
         key, subkey = jr.split(key)
 
-        value_function, key = train_value_function(
+        value_function, losses = train_value_function(
             key=key,
             system=system,
             next_value_fn=value_fns[i],
@@ -337,7 +337,7 @@ if __name__ == "__main__":
     time_horizon = 1
     n_expectation_samples = 32
 
-    value_functions, key = dp(
+    value_functions, losses = dp(
         key=key,
         system=system,
         time_horizon=time_horizon,

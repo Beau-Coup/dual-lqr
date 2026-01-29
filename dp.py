@@ -56,6 +56,7 @@ class System:
         self.Q = Q
         self.R = R
         self.a = jr.normal(key)
+        self.dim = Q.shape[0]
 
         self.state_bounds = state_bounds
         self.action_bounds = action_bounds
@@ -80,22 +81,26 @@ class System:
         Parameters
         ----------
             key: jax.Array, random key for RNG
-            state: jax.Array (3, ) the state containing (position, mean, variance)
+            state: State, the state containing (position, mean, variance)
             action: jax.array () the action to take
 
         Returns:
         -------
-            new_state: jax.Array (3, ) the state containing new action, posterior mean, variance
+            new_state: State, the state containing new action, posterior mean, and posterior variance
             cost: jax.Array (), the lqr stage cost
         """
 
-        next_pos = self.a * state.position + action + jr.normal(key, (n_samples,)) * 0.5
+        next_pos = (
+            self.a * state.position
+            + action
+            + jr.normal(key, (n_samples, self.dim)) * 0.5
+        )
 
         denom = 0.25 + state.variance * state.position**2
         next_mean = state.mean + (state.variance * state.position) / denom * (
             next_pos - state.mean * state.position - action
         )
-        next_var = (
+        next_var = jnp.ones(n_samples) * (
             state.variance
             - state.variance * state.variance * state.position * state.position / denom
         )
@@ -105,7 +110,7 @@ class System:
     def sample_states(self, key: jax.Array, n_points):
         states = jr.uniform(
             key,
-            (3, n_points),
+            (3, n_points, self.dim),
             minval=self.state_bounds[0],
             maxval=self.state_bounds[1],
         )
@@ -136,8 +141,8 @@ def train_step(state: TrainState, x, y):
     """Single SGD Step"""
 
     def loss_fn(params):
-        output = state.apply_fn({"params": params}, x)
-        loss = optax.l2_loss(output, y)
+        output = state.apply_fn({"params": params}, x).squeeze(-1)
+        loss = optax.l2_loss(output, y).mean()
         return loss
 
     loss, grads = jax.value_and_grad(loss_fn)(state.params)
@@ -147,7 +152,7 @@ def train_step(state: TrainState, x, y):
 
 @jax.jit
 def pred(state, batch):
-    out = state.apply_fn({"params": state.params}, batch, train=False)
+    out = state.apply_fn({"params": state.params}, batch).squeeze(-1)
     return out
 
 
@@ -156,8 +161,8 @@ def evaluate(state: TrainState, x, y):
 
     def _eval_batch(current_loss, b):
         input, label = b
-        output = state.apply_fn({"params": state.params}, input, train=False)
-        loss = optax.l2_loss(output, label)
+        output = state.apply_fn({"params": state.params}, input).squeeze(-1)
+        loss = optax.l2_loss(output, label).mean()
         return current_loss + loss, None
 
     eval_loss, _ = jax.lax.scan(_eval_batch, jnp.array(0.0), (x, y))
@@ -203,6 +208,7 @@ def train_value_function(
     test_states = jax.tree.map(lambda x: x[test_size:], states)
 
     optimizer = optimistix.BFGS(1e-3, 1e-5)
+    next_fn = jax.vmap(next_value_fn, in_axes=(0))
 
     # Compute labels of V(s)
     def ground_truth(key, state: State):
@@ -211,12 +217,12 @@ def train_value_function(
         def _cost(action, key):
             # Draw samples of the next state
             samples = system.step(key, state, action, n_samples=n_expectation_samples)
-            ev = pred(next_value_fn, samples).mean(axis=0)
+            ev = next_fn(samples).mean(axis=0)
             return system.stage_cost(state, action) + ev
 
         # Just generate many actions and test them all
         n_actions = 100
-        actions = jnp.linspace(-10, 10, n_actions)
+        actions = jnp.expand_dims(jnp.linspace(-10, 10, n_actions), -1)
         key, subkey = jr.split(key)
         keys = jr.split(subkey, n_actions)
         cost_fn = jax.vmap(_cost)
@@ -224,16 +230,16 @@ def train_value_function(
 
         # The typical solution is not 0 but good start
         sol = optimistix.minimise(_cost, optimizer, actions[action_ind], key)
-        return sol.value
+        return sol.value  # TODO: has to be action_dim, maybe only necessary for 1d
 
-    compute_ground_truth = jax.vmap(ground_truth, in_axes=(0, 0, 0))
+    compute_ground_truth = jax.vmap(ground_truth, in_axes=(0, 0))
 
     key, subkey = jr.split(key)
-    label_keys = jr.split(subkey, states.position.shape[0])
+    label_keys = jr.split(subkey, train_states.position.shape[0])
     train_labels = compute_ground_truth(label_keys, train_states)
 
     key, subkey = jr.split(key)
-    label_keys = jr.split(subkey, states.position.shape[0])
+    label_keys = jr.split(subkey, test_states.position.shape[0])
     test_labels = compute_ground_truth(label_keys, test_states)
 
     test_batched, test_labels = jax.tree.map(
@@ -310,7 +316,7 @@ def dp(
         # Q(s, a) = stage_cost + expect[value_fn(step(s, a))]
         value_fns.append(value_function)  # pyright: ignore
 
-    return value_fns, metrics  # pyright: ignore
+    return value_fns, losses  # pyright: ignore
 
 
 if __name__ == "__main__":
@@ -341,7 +347,7 @@ if __name__ == "__main__":
         key=key,
         system=system,
         time_horizon=time_horizon,
-        n_points=batch_size,
+        n_points=batch_size * 32 * 5,
         num_epochs=num_epochs,
         n_expectation_samples=n_expectation_samples,
     )

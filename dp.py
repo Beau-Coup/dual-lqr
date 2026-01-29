@@ -13,6 +13,7 @@ from typing import Callable, List, Tuple
 import jax
 import jax.numpy as jnp
 import jax.random as jr
+import matplotlib.pyplot as plt
 import optax
 import optimistix
 from clu import metrics
@@ -26,26 +27,6 @@ class State:
     position: jax.Array
     mean: jax.Array
     variance: jax.Array
-
-    def __getitem__(self, index):
-        if index == 0:
-            return self.position
-        elif index == 1:
-            return self.mean
-        elif index == 2:
-            return self.variance
-        else:
-            raise IndexError("Index out of range for State object")
-
-    def __setitem__(self, index, value):
-        if index == 0:
-            self.position = value
-        elif index == 1:
-            self.mean = value
-        elif index == 2:
-            self.variance = value
-        else:
-            raise IndexError("Index out of range for State object")
 
 
 class System:
@@ -67,22 +48,13 @@ class System:
     def stage_cost(self, state: State, action: jax.Array) -> jax.Array:
         return state.position.T @ self.Q @ state.position + action.T @ self.R @ action
 
-    def _compute_ev(self, key, f, action, mean, std, n_samples) -> jax.Array:
-        # Going to have to be the ev of the next state, given u? yea
-        # Going to have to vamp over u
-        samples = (jr.normal(key) + mean) * std
-
-        return f(samples).mean()
-
-    def step(
-        self, key: jax.Array, state: State, action: jax.Array, n_samples=1
-    ) -> State:
+    def step(self, key: jax.Array, state: State, action: jax.Array) -> State:
         """Take a step
         Parameters
         ----------
             key: jax.Array, random key for RNG
             state: State, the state containing (position, mean, variance)
-            action: jax.array () the action to take
+            action: jax.array (self.ndim) the action to take
 
         Returns:
         -------
@@ -91,16 +63,14 @@ class System:
         """
 
         next_pos = (
-            self.a * state.position
-            + action
-            + jr.normal(key, (n_samples, self.dim)) * 0.5
+            self.a * state.position + action + jr.normal(key, (1, self.dim)) * 0.5
         )
 
         denom = 0.25 + state.variance * state.position**2
         next_mean = state.mean + (state.variance * state.position) / denom * (
             next_pos - state.mean * state.position - action
         )
-        next_var = jnp.ones(n_samples) * (
+        next_var = jnp.ones((1,)) * (
             state.variance
             - state.variance * state.variance * state.position * state.position / denom
         )
@@ -216,7 +186,8 @@ def train_value_function(
 
         def _cost(action, key):
             # Draw samples of the next state
-            samples = system.step(key, state, action, n_samples=n_expectation_samples)
+            # TODO: have to randomly sample steps with a random
+            samples = system.step(key, state, action)
             ev = next_fn(samples).mean(axis=0)
             return system.stage_cost(state, action) + ev
 
@@ -340,8 +311,8 @@ if __name__ == "__main__":
     # Training loop parameters
     num_epochs = 100
     batch_size = 32
-    time_horizon = 1
-    n_expectation_samples = 32
+    time_horizon = 2
+    n_expectation_samples = 1024
 
     value_functions, losses = dp(
         key=key,
@@ -354,4 +325,16 @@ if __name__ == "__main__":
 
     for vf in value_functions:
         # Do some plotting
-        pass
+        xs = jnp.linspace(-10, 10, 1000)
+        means = jnp.linspace(-2, 2, 200)
+        grid_x, grid_mean = jnp.meshgrid(xs, means, indexing="xy")
+        variance = jnp.full_like(grid_x, 1.0)
+        states = State(
+            position=jnp.expand_dims(grid_x, -1),
+            mean=jnp.expand_dims(grid_mean, -1),
+            variance=jnp.expand_dims(variance, -1),
+        )
+        vf = jax.vmap(jax.vmap(vf))
+        ys = vf(states).squeeze()
+        plt.contourf(grid_x, grid_mean, ys)
+        plt.show()

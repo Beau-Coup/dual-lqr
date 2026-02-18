@@ -63,17 +63,14 @@ class System:
         """
 
         next_pos = (
-            self.a * state.position + action + jr.normal(key, (1, self.dim)) * 0.5
+            self.a * state.position + action + jr.normal(key, state.position.shape) * 0.5
         )
 
         denom = 0.25 + state.variance * state.position**2
         next_mean = state.mean + (state.variance * state.position) / denom * (
             next_pos - state.mean * state.position - action
         )
-        next_var = jnp.ones((1,)) * (
-            state.variance
-            - state.variance * state.variance * state.position * state.position / denom
-        )
+        next_var = state.variance - (state.variance ** 2 * state.position ** 2) / denom
 
         return State(position=next_pos, mean=next_mean, variance=next_var)
 
@@ -84,8 +81,9 @@ class System:
             minval=self.state_bounds[0],
             maxval=self.state_bounds[1],
         )
+        variance = states[2][:, :1] #this is so that variance takes the same shape and the first col
 
-        return State(states[0], states[1], states[2])
+        return State(states[0], states[1], variance)
 
 
 @struct.dataclass
@@ -187,9 +185,11 @@ def train_value_function(
         def _cost(action, key):
             # Draw samples of the next state
             # TODO: have to randomly sample steps with a random
-            samples = system.step(key, state, action)
+            sample_keys = jr.split(key, n_expectation_samples)
+            samples = jax.vmap(lambda k: system.step(k, state, action))(sample_keys)
             ev = next_fn(samples).mean(axis=0)
-            return system.stage_cost(state, action) + ev
+            cost = system.stage_cost(state, action) + ev
+            return jnp.squeeze(cost)
 
         # Just generate many actions and test them all
         n_actions = 100
@@ -200,7 +200,13 @@ def train_value_function(
         action_ind = jnp.argmin(cost_fn(actions, keys))
 
         # The typical solution is not 0 but good start
-        sol = optimistix.minimise(_cost, optimizer, actions[action_ind], key)
+        key_optim, _ = jr.split(key)
+        sol = optimistix.minimise(
+            lambda action, _: _cost(action, key_optim),
+            optimizer,
+            actions[action_ind],
+            args=None
+        )
         return sol.value  # TODO: has to be action_dim, maybe only necessary for 1d
 
     compute_ground_truth = jax.vmap(ground_truth, in_axes=(0, 0))
